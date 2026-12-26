@@ -3554,6 +3554,11 @@ pub(super) fn combine_root_certs(root_certs: &[Vec<u8>]) -> RedisResult<Option<V
                 "Root certificate cannot be empty byte string",
             )));
         }
+        // Without a newline between them, one entry's END line runs into the next
+        // entry's BEGIN line, and the PEM reader silently skips that certificate.
+        if combined.last().is_some_and(|&byte| byte != b'\n') {
+            combined.push(b'\n');
+        }
         combined.extend_from_slice(cert);
     }
     Ok(Some(combined))
@@ -5477,6 +5482,23 @@ mod tests {
     };
     use crate::errors::{RequestErrorType, error_type};
     use std::sync::{Arc, Weak};
+
+    #[test]
+    fn test_combine_root_certs_separates_entries_without_trailing_newline() {
+        use rustls_pki_types::{CertificateDer, pem::PemObject};
+
+        let first = b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----".to_vec();
+        let second = b"-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----\n".to_vec();
+
+        let combined = super::combine_root_certs(&[first, second])
+            .unwrap()
+            .unwrap();
+
+        let parsed = CertificateDer::pem_slice_iter(&combined)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(parsed.len(), 2);
+    }
 
     #[test]
     fn test_validate_effective_lib_name_accepts_supported_values() {
