@@ -2483,9 +2483,7 @@ impl ClientAdapter {
         error_type: RequestErrorType,
         request_id: usize,
     ) {
-        let err_ptr = CString::into_raw(
-            CString::new(error_string).expect("Couldn't convert error message to CString"),
-        );
+        let err_ptr = CString::into_raw(error_message_cstring(&error_string));
         unsafe { (failure_callback)(request_id, err_ptr, error_type) };
         _ = unsafe { CString::from_raw(err_ptr as *mut c_char) };
     }
@@ -3396,9 +3394,7 @@ fn connection_response(
     let response = match result {
         Err(err) => ConnectionResponse {
             conn_ptr: std::ptr::null(),
-            connection_error_message: CString::into_raw(
-                CString::new(err.message.replace('\0', "\\0")).expect("NUL bytes already escaped"),
-            ),
+            connection_error_message: CString::into_raw(error_message_cstring(&err.message)),
             connection_error_type: err.error_type,
         },
         Ok(client) => ConnectionResponse {
@@ -3430,6 +3426,18 @@ mod tests_connection_response {
         let message = unsafe { CStr::from_ptr(response.connection_error_message) };
         assert_eq!(message.to_bytes(), br"connection error\0details\0");
         unsafe { free_connection_response(response_ptr.cast_mut()) };
+    }
+
+    #[test]
+    fn embedded_nuls_in_command_errors_are_escaped() {
+        let err = RedisError::from((
+            ErrorKind::ResponseError,
+            "An error was signalled by the server",
+            "bad\0tail".to_owned(),
+        ));
+        let (message_ptr, _) = to_c_error(err);
+        let message = unsafe { CString::from_raw(message_ptr.cast_mut()) };
+        assert!(message.to_str().unwrap().contains(r"bad\0tail"));
     }
 }
 
@@ -6894,9 +6902,7 @@ fn create_error_result_with_custom_error(
     error_string: String,
     error_type: RequestErrorType,
 ) -> *mut CommandResult {
-    let c_err_str = CString::into_raw(
-        CString::new(error_string).expect("Couldn't convert error message to CString"),
-    );
+    let c_err_str = CString::into_raw(error_message_cstring(&error_string));
     Box::into_raw(Box::new(CommandResult {
         response: std::ptr::null_mut(),
         command_error: Box::into_raw(Box::new(CommandError {
@@ -6920,17 +6926,20 @@ fn create_error_result_with_custom_error(
 /// A tuple containing:
 /// - A raw C string (`*const c_char`) containing the error message.
 /// - A `RequestErrorType` representing the kind of error.
-///
-/// # Panics
-/// This function will panic if the error message cannot be converted into a `CString`.
 fn to_c_error(err: RedisError) -> (*const c_char, RequestErrorType) {
     let message = errors::error_message(&err);
     let error_type = errors::error_type(&err);
 
-    let c_err_str = CString::into_raw(
-        CString::new(message).expect("Couldn't convert error message to CString"),
-    );
+    let c_err_str = CString::into_raw(error_message_cstring(&message));
     (c_err_str, error_type)
+}
+
+/// Builds the C string for an error message, showing each NUL byte as `\0`.
+///
+/// The reply parser keeps a NUL byte sent in a server or proxy error reply, and
+/// `CString::new` rejects it.
+fn error_message_cstring(message: &str) -> CString {
+    CString::new(message.replace('\0', "\\0")).expect("NUL bytes already escaped")
 }
 
 fn get_route(route: Routes, cmd: Option<&Cmd>) -> RedisResult<Option<RoutingInfo>> {
